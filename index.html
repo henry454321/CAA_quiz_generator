@@ -433,15 +433,19 @@
             }
 
             quizDatabase = sourceData.map((q, i) => {
-                const qId = q.id ?? String(i + 1);
+                // bank.js 的 id 只在同一個 module 內唯一，所以用「module-id」當作唯一鍵
+                const rawId = q.id ?? (i + 1);
+                const module = q.module || '未分類題庫';
+                const qId = `${module}-${rawId}`;
                 if (progressStats.attemptedIds[qId] === false) {
                     wrongIds.add(qId);
                 }
-                
+
                 return {
                     id: qId,
+                    rawId: Number(rawId),
                     num: q.sourceNo ?? (i + 1),
-                    module: q.module || '未分類題庫',
+                    module: module,
                     from: q.from || '未標示',
                     section: q.section || '未分類',
                     category: `${q.module || ''} - ${q.section || '未分類'}`,
@@ -622,8 +626,27 @@
                 const raw = localStorage.getItem('module_quiz_progress');
                 if (raw) {
                     const parsed = JSON.parse(raw);
-                    progressStats.attemptedIds = parsed.attemptedIds || {};
-                    progressStats.starredIds = parsed.starredIds || {};
+                    const attempted = parsed.attemptedIds || {};
+                    const starred = parsed.starredIds || {};
+
+                    // 舊版只用 id 當鍵（例如 "1"），無法分辨屬於哪個 module。
+                    // 把這些舊紀錄搬到備份鍵，不再混進目前的統計。
+                    const isLegacyKey = k => !String(k).includes('-');
+                    const legacyKeys = [...Object.keys(attempted), ...Object.keys(starred)].filter(isLegacyKey);
+                    if (legacyKeys.length) {
+                        const pick = obj => Object.fromEntries(Object.entries(obj).filter(([k]) => isLegacyKey(k)));
+                        const drop = obj => Object.fromEntries(Object.entries(obj).filter(([k]) => !isLegacyKey(k)));
+                        if (!localStorage.getItem('module_quiz_progress_legacy_backup')) {
+                            localStorage.setItem('module_quiz_progress_legacy_backup',
+                                JSON.stringify({ attemptedIds: pick(attempted), starredIds: pick(starred) }));
+                        }
+                        progressStats.attemptedIds = drop(attempted);
+                        progressStats.starredIds = drop(starred);
+                        saveProgressToStore();
+                    } else {
+                        progressStats.attemptedIds = attempted;
+                        progressStats.starredIds = starred;
+                    }
                     activeSession.starred = { ...progressStats.starredIds };
                 }
             } catch (e) {}
@@ -821,12 +844,10 @@
             if (mode !== 'sequential') {
                 pool.sort(() => Math.random() - 0.5);
             } else {
-                pool.sort((a, b) => {
-                    if (a.from !== b.from) {
-                        return (a.from || '').localeCompare(b.from || '');
-                    }
-                    return parseInt(a.num || 0) - parseInt(b.num || 0);
-                });
+                // id 在每個 module 內各自從 1 開始，所以先依 module 再依 id
+                pool.sort((a, b) =>
+                    (parseInt(a.module) || 0) - (parseInt(b.module) || 0) ||
+                    a.rawId - b.rawId);
             }
             
             pool = pool.slice(0, limit);
