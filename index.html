@@ -68,9 +68,9 @@
                 </div>
                 <div class="relative z-10">
                     <span class="bg-indigo-500/30 text-indigo-200 text-xs px-3 py-1 rounded-full font-semibold uppercase tracking-wider">題庫狀態</span>
-                    <h2 class="text-3xl font-bold mt-2 mb-4">系統就緒</h2>
+                    <h2 class="text-3xl font-bold mt-2 mb-4" id="bank-status-title">題庫載入中…</h2>
                     <p class="text-slate-300 max-w-xl text-sm md:text-base mb-6 leading-relaxed">
-                        系統已讀取 bank.js。您可以透過下方的篩選器，針對特定的 Module、來源與章節進行精準打擊與模擬考訓練。
+                        <span id="bank-status-text">正在從 Google 試算表讀取題庫。</span>您可以透過下方的篩選器，針對特定的 Module、來源與章節進行精準打擊與模擬考訓練。
                     </p>
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-white/10">
                         <div>
@@ -413,9 +413,104 @@
         };
         let wrongIds = new Set(); 
 
-        window.onload = function() {
+        // ===== 題庫來源：Google 試算表（讀不到時改用 bank.js） =====
+        // 試算表需設為「知道連結的任何人都可以檢視」。每個 module 一個工作表。
+        const SHEET_ID = '1qe5gxoxijvj1XUp2IueTEDsxPUBneJuuSrbpM8YsEjY';
+        const SHEET_TABS = ['M5', 'M6', 'M7', 'M17'];
+        const SHEET_TIMEOUT_MS = 10000;
+
+        // 全形英文字母轉半形（例如答案欄打成「Ｃ」）
+        const toHalfWidth = s => String(s || '').replace(/[Ａ-Ｚａ-ｚ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+
+        // 把試算表的一列轉成 bank.js 的格式
+        function sheetRowToBankItem(r) {
+            const cell = k => String(r[k] ?? '').trim();
+            const qImg = cell('question image');
+            const eImg = cell('explain image');
+            const choices = ['A', 'B', 'C', 'D', 'E', 'F']
+                .map(letter => ({ letter, text: cell('選項' + letter) }))
+                .filter(c => c.text !== '');
+            return {
+                id: Number(cell('id')),
+                module: cell('Model'),
+                sourceNo: cell('sourceNo'),
+                from: cell('page'),
+                section: cell('section'),
+                question: cell('question') + (qImg ? `<br><img src='${qImg}'>` : ''),
+                choices,
+                answer: toHalfWidth(cell('answer')),
+                explanation: cell('explanation') + (eImg ? `<br><img src='${eImg}'>` : '')
+            };
+        }
+
+        // 用 JSONP（<script> 標籤）讀取試算表：直接雙擊開啟 index.html（file://）時，
+        // Google 不允許一般 fetch 跨站讀取，但 <script> 不受這個限制。
+        let sheetCallbackSeq = 0;
+        function fetchSheetTab(tab) {
+            return new Promise((resolve, reject) => {
+                const cbName = `__sheetCb${Date.now()}_${sheetCallbackSeq++}`;
+                const script = document.createElement('script');
+                const cleanup = () => { clearTimeout(timer); delete window[cbName]; script.remove(); };
+                const timer = setTimeout(() => { cleanup(); reject(new Error(`${tab}: 逾時`)); }, SHEET_TIMEOUT_MS);
+
+                window[cbName] = resp => {
+                    cleanup();
+                    if (!resp || resp.status !== 'ok' || !resp.table) {
+                        reject(new Error(`${tab}: ${(resp && resp.errors && resp.errors[0] && resp.errors[0].detailed_message) || '讀取失敗'}`));
+                        return;
+                    }
+                    try {
+                        const keys = resp.table.cols.map(c => String(c.label || '').trim());
+                        // 優先用儲存格「顯示的文字」(f)，例如 3% 不會變成 0.03
+                        const cellText = c => (c == null ? '' : String(c.f ?? c.v ?? ''));
+                        const rows = resp.table.rows
+                            .map(r => Object.fromEntries(keys.map((k, i) => [k, cellText((r.c || [])[i])])))
+                            .filter(r => (r.id || '').trim() !== '' && (r.question || '').trim() !== '')
+                            .map(sheetRowToBankItem);
+                        resolve(rows);
+                    } catch (e) {
+                        reject(new Error(`${tab}: 格式錯誤 ${e.message}`));
+                    }
+                };
+                script.onerror = () => { cleanup(); reject(new Error(`${tab}: 無法連線（試算表可能沒有開放檢視）`)); };
+                script.src = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq`
+                    + `?tqx=out:json;responseHandler:${cbName}&headers=1&sheet=${encodeURIComponent(tab)}&_=${Date.now()}`;
+                document.head.appendChild(script);
+            });
+        }
+
+        async function loadBankSource() {
+            try {
+                const parts = await Promise.all(SHEET_TABS.map(fetchSheetTab));
+                const data = parts.flat();
+                if (!data.length) throw new Error('試算表沒有題目');
+                return { data, source: 'sheet' };
+            } catch (e) {
+                console.warn('讀取 Google 試算表失敗，改用 bank.js：', e);
+                return { data: typeof BUILTIN_BANK !== 'undefined' ? BUILTIN_BANK : [], source: 'bankjs', error: e };
+            }
+        }
+
+        function showBankStatus(source, count) {
+            const title = document.getElementById('bank-status-title');
+            const text = document.getElementById('bank-status-text');
+            if (source === 'sheet') {
+                title.textContent = '系統就緒';
+                text.textContent = `已從 Google 試算表讀取最新題庫（${count} 題）。`;
+            } else if (count > 0) {
+                title.textContent = '系統就緒（離線題庫）';
+                text.textContent = `無法連線到 Google 試算表，目前使用本機 bank.js（${count} 題，可能不是最新版）。`;
+            } else {
+                title.textContent = '題庫載入失敗';
+                text.textContent = '無法讀取 Google 試算表，也找不到 bank.js。';
+            }
+        }
+
+        window.onload = async function() {
             loadSavedProgress();
-            normalizeBankData();
+            const { data, source } = await loadBankSource();
+            normalizeBankData(data);
+            showBankStatus(source, quizDatabase.length);
             initDropdowns();
             renderDashboardStats();
             renderDatabaseBrowser();
@@ -425,11 +520,9 @@
             document.addEventListener('keydown', handleKeyboardShortcuts);
         };
 
-        function normalizeBankData() {
-            const sourceData = typeof BUILTIN_BANK !== 'undefined' ? BUILTIN_BANK : [];
-            
+        function normalizeBankData(sourceData) {
             if (sourceData.length === 0) {
-                console.warn("未檢測到 bank.js 的資料，題庫為空！");
+                console.warn("題庫為空！");
             }
 
             quizDatabase = sourceData.map((q, i) => {
@@ -454,7 +547,7 @@
                         key: c.letter,
                         text: c.text
                     })),
-                    ans: String(q.answer || '').trim().toUpperCase(),
+                    ans: toHalfWidth(q.answer).trim().toUpperCase(),
                     rationale: q.explanation || '本題無詳細解析。'
                 };
             });
