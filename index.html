@@ -422,6 +422,11 @@
         // 全形英文字母轉半形（例如答案欄打成「Ｃ」）
         const toHalfWidth = s => String(s || '').replace(/[Ａ-Ｚａ-ｚ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
 
+        // 題庫文字是用 innerHTML 顯示：儲存格內的換行要轉成 <br>，**粗體** 要轉成 <b>，否則會擠成一行或露出星號
+        const formatBankText = s => String(s ?? '').trim()
+            .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+            .replace(/\r?\n/g, '<br>');
+
         // 把試算表的一列轉成 bank.js 的格式
         function sheetRowToBankItem(r) {
             const cell = k => String(r[k] ?? '').trim();
@@ -542,13 +547,13 @@
                     from: q.from || '未標示',
                     section: q.section || '未分類',
                     category: `${q.module || ''} - ${q.section || '未分類'}`,
-                    question: q.question || '無題目內容',
+                    question: formatBankText(q.question) || '無題目內容',
                     options: (q.choices || []).map(c => ({
                         key: c.letter,
-                        text: c.text
+                        text: formatBankText(c.text)
                     })),
                     ans: toHalfWidth(q.answer).trim().toUpperCase(),
-                    rationale: q.explanation || '本題無詳細解析。'
+                    rationale: formatBankText(q.explanation) || '本題無詳細解析。'
                 };
             });
             document.getElementById('stat-total').textContent = quizDatabase.length;
