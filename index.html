@@ -8,6 +8,9 @@
     
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+TC:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <!-- 數學公式顯示（題庫裡的 $...$） -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
+    <script src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
     
     <style>
         body {
@@ -20,6 +23,10 @@
             border-radius: 8px;
             margin-top: 8px;
             display: block;
+        }
+        /* 公式大小與內文相近 */
+        .katex {
+            font-size: 1.08em;
         }
         /* 隱藏捲軸但保留捲動功能 */
         .no-scrollbar::-webkit-scrollbar {
@@ -422,8 +429,28 @@
         // 全形英文字母轉半形（例如答案欄打成「Ｃ」）
         const toHalfWidth = s => String(s || '').replace(/[Ａ-Ｚａ-ｚ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
 
-        // 題庫文字是用 innerHTML 顯示：儲存格內的換行要轉成 <br>，**粗體** 要轉成 <b>，否則會擠成一行或露出星號
+        // 題庫裡沒有用 $ 包起來的 LaTeX 指令，直接換成對應符號
+        const LATEX_SYMBOLS = {
+            Delta: 'Δ', Omega: 'Ω', omega: 'ω', lambda: 'λ', theta: 'θ', rho: 'ρ', mu: 'μ', pi: 'π',
+            times: '×', div: '÷', pm: '±', int: '∫', iint: '∬', sin: 'sin', cos: 'cos', tan: 'tan'
+        };
+        const replaceLatexSymbols = s => s.replace(/\\([A-Za-z]+)/g, (raw, name) => LATEX_SYMBOLS[name] ?? raw);
+
+        // $...$ 用 KaTeX 排版；KaTeX 沒載入或公式有誤時保留原文
+        const renderMath = (raw, tex) => {
+            if (!window.katex) return raw;
+            try {
+                return katex.renderToString(tex, { output: 'html', strict: 'ignore' });
+            } catch (e) {
+                return raw;
+            }
+        };
+
+        // 題庫文字是用 innerHTML 顯示：公式要先排版，儲存格內的換行要轉成 <br>，**粗體** 要轉成 <b>
         const formatBankText = s => String(s ?? '').trim()
+            .split(/(\$[^\s$](?:[^$\n]*[^\s$])?\$)/)
+            .map((part, i) => i % 2 ? renderMath(part, part.slice(1, -1)) : replaceLatexSymbols(part))
+            .join('')
             .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
             .replace(/\r?\n/g, '<br>');
 
